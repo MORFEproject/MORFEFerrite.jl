@@ -1,7 +1,7 @@
 name = "MORFEFerrite"
 uuid = "1d4622c9-196a-4501-8c0e-eb226f4bd3c4"
-authors = ["MORFEproject <https://github.com/MORFEproject>"]
 version = "0.1.0"
+authors = ["MORFEproject <https://github.com/MORFEproject>"]
 
 [deps]
 Arpack = "7d9fca2a-8960-54d3-9f78-7d1dccf2cb97"
@@ -23,6 +23,9 @@ Tensors = "48a634ad-e948-5137-8d70-aa71f2a747f4"
 
 [weakdeps]
 WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
+
+[sources]
+MORFE = {path = "/Users/tiago/Desktop/AM-TUM/Code/MORFE_jl"}
 
 [extensions]
 MORFEFerriteWriteVTKExt = "WriteVTK"
