@@ -185,6 +185,11 @@ result is expressed in the lab frame (pass `Q'` for the opposite convention).
 Implemented by expanding `D` to the 4th-order stiffness `C_ijkl`, applying the
 tensor transformation `C'_ijkl = Q_ip Q_jq Q_kr Q_ls C_pqrs`, and contracting
 back — so no Bond-matrix convention (and its factor-of-2 traps) is involved.
+
+A rotation preserves major symmetry, but the two triangles of the result are summed in
+different orders and would differ by rounding. When `D` is exactly symmetric, the result
+is therefore made exactly symmetric by averaging its triangles, so that the assembled
+stiffness stays exactly symmetric too (see `assemble_KM!`).
 """
 function rotate_voigt(D::AbstractMatrix, Q::AbstractMatrix)
     size(Q) == (3, 3) || throw(ArgumentError("rotation must be 3×3, got $(size(Q))"))
@@ -206,6 +211,14 @@ function rotate_voigt(D::AbstractMatrix, Q::AbstractMatrix)
         (i, j) = _VOIGT_PAIRS[a]
         (k, l) = _VOIGT_PAIRS[b]
         Dr[a, b] = Cr[i, j, k, l]
+    end
+    if issymmetric(D)
+        for b in 1:6, a in (b + 1):6
+
+            average = (Dr[a, b] + Dr[b, a]) / 2
+            Dr[a, b] = average
+            Dr[b, a] = average
+        end
     end
     return SMatrix{6, 6, Float64}(Dr)
 end
