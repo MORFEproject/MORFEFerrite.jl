@@ -30,6 +30,7 @@ import ..Common: build_model, summary_entries
 
 # Include order mirrors the Kármán driver (steady state feeds the linearisation).
 include("fem_setup.jl")
+include("far_field.jl")
 include("steady_state.jl")
 include("linear_operators.jl")
 include("fluid_maps.jl")
@@ -56,7 +57,8 @@ include("resummation.jl")
 include("fom_orbit.jl")
 
 export setup_fem, U_MEAN, U_MAX
-export AbstractFlowBoundaryConditions, PoiseuilleChannelBC, UniformFreestreamBC
+export AbstractFlowBoundaryConditions, PoiseuilleChannelBC, UniformFreestreamBC,
+       AsymptoticFreestreamBC, state_embedding
 export solve_steady_state, assemble_steady_nse!, compute_drag_lift
 export assemble_linear_operators, check_linearisation, compute_pressure_lift_weights
 export FluidConvection, make_param_coupling, make_base_forcing, assemble_K_visc

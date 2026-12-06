@@ -38,6 +38,7 @@ using Test
     # mesh, which is far too heavy to keep in the default suite.
     @testset "FluidNavierStokes" begin
         include("FluidNavierStokes/test_boundary_conditions.jl")
+        include("FluidNavierStokes/test_far_field_bc.jl")
         include("FluidNavierStokes/test_conjugate_pairing.jl")
         include("FluidNavierStokes/test_resummation.jl")
         joukowski_sources = (

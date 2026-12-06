@@ -135,6 +135,11 @@ Assemble:
 All three are sparse matrices of size n_free × n_free.
 
 `s0_full` is the full-DOF steady-state solution (from `solve_steady_state`).
+
+With an [`AsymptoticFreestreamBC`](@ref) they act on the state x = (s, c) of size
+`fom.n_state` (see [`state_embedding`](@ref)): the free rows are B₁ = M[free, :] P and
+B₀ = S (K₀[free, :] P + [0 T(U)[free, :]]), with S = −1 on the pressure rows and T(U) the
+outlet load, and the far-field rows are B₀ = [0 I] − W P and B₁ = 0.
 """
 function assemble_linear_operators(s0_full, fom; Re0::Float64)
     N = ndofs(fom.dof_handler)
@@ -174,8 +179,14 @@ function assemble_linear_operators(s0_full, fom; Re0::Float64)
 
     # ── Restrict to DPIM free-DOF subspace (same prescribed set as the base
     #    flow — inlet perturbation frozen to zero, so free_dpim == free) ────
-    B1_free = M_full[fom.free_dpim, fom.free_dpim]
-    A_lin_free = AL_full[fom.free_dpim, fom.free_dpim]
+    B1_free = _pad_rows(_state_columns(M_full, fom), fom)
+    A_lin_free = _state_columns(AL_full, fom)
+    if fom.far_field !== nothing
+        velocity = fom.boundary_conditions.freestream.velocity
+        load = _outlet_load(fom.far_field, velocity)[fom.free_dpim, :]
+        A_lin_free = vcat(A_lin_free - _strength_columns(load, fom),
+            -_far_field_rows(fom.far_field))
+    end
     B0_free = -A_lin_free                   # B₀ = −A_lin
 
     @info "Linear operators assembled (Re₀ = $Re0)"
