@@ -119,6 +119,76 @@ end
     end
 end
 
+# The previous `assemble_KM!`, which integrates both triangles of every element matrix.
+function _full_integration_KM(dof_handler, cell_values, stress, ρ)
+    K = allocate_matrix(dof_handler)
+    M = allocate_matrix(dof_handler)
+    n = ndofs_per_cell(dof_handler)
+    Ke = zeros(n, n)
+    Me = zeros(n, n)
+    asm_K = start_assemble(K)
+    asm_M = start_assemble(M)
+    for element in CellIterator(dof_handler)
+        fill!(Ke, 0.0)
+        fill!(Me, 0.0)
+        reinit!(cell_values, element)
+        for q in 1:getnquadpoints(cell_values)
+            dΩ = getdetJdV(cell_values, q)
+            for r in 1:n, s in 1:n
+
+                σ = _σ(shape_symmetric_gradient(cell_values, q, s), stress)
+                Ke[r, s] += (shape_symmetric_gradient(cell_values, q, r) ⊡ σ) * dΩ
+                Me[r, s] += ρ *
+                            (shape_value(cell_values, q, r) ⋅
+                             shape_value(cell_values, q, s)) * dΩ
+            end
+        end
+        assemble!(asm_K, celldofs(element), Ke)
+        assemble!(asm_M, celldofs(element), Me)
+    end
+    return K, M
+end
+
+@testset "assembled stiffness and mass are exactly symmetric" begin
+    grid = _test_grid()
+    ip = Lagrange{RefHexahedron, 2}()^3
+    cell_values = CellValues(QuadratureRule{RefHexahedron}(3), ip)
+    dof_handler = DofHandler(grid)
+    add!(dof_handler, :u, ip)
+    close!(dof_handler)
+    assembled(material) = begin
+        K = allocate_matrix(dof_handler)
+        M = allocate_matrix(dof_handler)
+        svk_assemble_KM!(K, M, dof_handler, cell_values, material)
+        (K, M)
+    end
+
+    silicon = SVK.CubicCrystal(c11 = 165.7e3, c12 = 63.9e3, c44 = 79.6e3, ρ = 2.33e-3,
+        rotation = 0.37)
+    @test issymmetric(silicon.D)          # a rotation keeps the stiffness exactly symmetric
+    for material in (SVK.SVKMaterial(E = _E, ν = _ν, ρ = _ρ), iso_crystal(), silicon)
+        K, M = assembled(material)
+        @test issymmetric(K)
+        @test issymmetric(M)
+        # Mirroring the upper triangle changes K only by rounding, and M not at all.
+        K_full, M_full = _full_integration_KM(dof_handler, cell_values,
+            stress_model(material), Float64(material.ρ))
+        @test maximum(abs.(K - K_full)) <= 1e-14 * maximum(abs.(K))
+        @test M == M_full
+    end
+
+    # A stiffness without major symmetry is integrated in full, never mirrored.
+    D = Matrix(silicon.D)
+    D[1, 2] += 1e3
+    lopsided = SVK.AnisotropicMaterial(D, 2.33e-3)
+    K, M = assembled(lopsided)
+    @test !issymmetric(K)
+    @test issymmetric(M)
+    K_full, _ = _full_integration_KM(dof_handler, cell_values, stress_model(lopsided),
+        2.33e-3)
+    @test K == K_full
+end
+
 @testset "ROM: anisotropic path reproduces the isotropic ROM" begin
     miso = SVK.mechanical_model(_test_grid();
         material = SVK.SVKMaterial(E = _E, ν = _ν, ρ = _ρ),

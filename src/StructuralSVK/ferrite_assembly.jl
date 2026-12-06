@@ -480,6 +480,14 @@ interpolation and the quadrature rule. Both matrices are mutated and the functio
 	M_rs = ∫ ρ φ_r · φ_s dΩ
 
 For the Lamé overload, `σ(ε) = λ tr(ε)I + 2με`.
+
+`M` is always exactly symmetric, and so is `K` whenever the stress law has major symmetry
+([`_has_major_symmetry`](@ref)): the upper triangle of each element matrix is integrated
+and mirrored, so `K[i, j]` and `K[j, i]` receive identical element contributions in the
+same order. Integrating both triangles would leave them differing by rounding (relative
+`1e-16`), enough to hide the symmetry from MORFE's solver, which uses a symmetric
+factorisation only for exactly symmetric operators. A stress law without major symmetry
+integrates the full element stiffness.
 """
 function assemble_KM!(K, M, dof_handler, cell_values, λ::Real, μ::Real, ρ::Real)
     assemble_KM!(K, M, dof_handler, cell_values, IsotropicStress(Float64(λ), Float64(μ)),
@@ -492,6 +500,7 @@ function assemble_KM!(K, M, dof_handler, cell_values, stress::AbstractStress, ρ
     Me = zeros(n_dofs, n_dofs)
     asm_K = start_assemble(K)
     asm_M = start_assemble(M)
+    symmetric_stiffness = _has_major_symmetry(stress)
 
     for element in CellIterator(dof_handler)
         fill!(Ke, 0.0)
@@ -502,16 +511,37 @@ function assemble_KM!(K, M, dof_handler, cell_values, stress::AbstractStress, ρ
             for r in 1:n_dofs
                 δε = shape_symmetric_gradient(cell_values, q, r)
                 Nr = shape_value(cell_values, q, r)
-                for s in 1:n_dofs
+                for s in (symmetric_stiffness ? r : 1):n_dofs
                     ε = shape_symmetric_gradient(cell_values, q, s)
                     σ = _σ(ε, stress)
                     Ke[r, s] += (δε ⊡ σ) * dΩ
-                    Ns = shape_value(cell_values, q, s)
-                    Me[r, s] += ρ * (Nr ⋅ Ns) * dΩ
+                    s >= r && (Me[r, s] += ρ * (Nr ⋅ shape_value(cell_values, q, s)) * dΩ)
                 end
             end
         end
+        _mirror_upper_triangle!(Me)
+        symmetric_stiffness && _mirror_upper_triangle!(Ke)
         assemble!(asm_K, celldofs(element), Ke)
         assemble!(asm_M, celldofs(element), Me)
     end
+end
+
+"""
+	_has_major_symmetry(stress) -> Bool
+
+Whether `ε₁ ⊡ σ(ε₂) = ε₂ ⊡ σ(ε₁)` for all strains, which makes the stiffness matrix
+symmetric. Isotropic Lamé stress always has it; a Voigt stiffness `D` has it exactly when
+`D` is symmetric. Any other stress law is assumed not to.
+"""
+_has_major_symmetry(::IsotropicStress) = true
+_has_major_symmetry(stress::VoigtStress) = issymmetric(stress.D)
+_has_major_symmetry(::AbstractStress) = false
+
+"""Copy the strict upper triangle of the square matrix `A` onto its lower triangle."""
+function _mirror_upper_triangle!(A::AbstractMatrix)
+    for s in axes(A, 2), r in (s + 1):size(A, 1)
+
+        A[r, s] = A[s, r]
+    end
+    return A
 end
