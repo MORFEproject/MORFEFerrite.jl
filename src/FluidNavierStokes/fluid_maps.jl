@@ -33,11 +33,28 @@ using MORFE
 # and the parametric pullback.  Keeping the symmetric bilinear form here makes
 # their signs, factors of two, prescribed-DOF treatment, and complex arithmetic
 # identical by construction.
-@inline function _fluid_state_value(state, dof, free, ::Val{:free}, T)
-    return free == 0 ? zero(T) : state[free]
+@inline function _fluid_state_value(state, dof, free, ::Val{:free}, T, boundary_modes,
+        n_free)
+    free == 0 || return T(state[free])
+    return _boundary_value(state, dof, boundary_modes, n_free, T)
 end
 
-@inline _fluid_state_value(state, dof, _, ::Val{:full}, T) = T(state[dof])
+@inline _fluid_state_value(state, dof, _, ::Val{:full}, T, _, _) = T(state[dof])
+
+# The value of the state at a prescribed DOF: zero, or with a far field the boundary
+# modes (rows of the `K × N` matrix `boundary_modes`) weighted by the strengths, the
+# entries of `state` after its `n_free` free ones.
+@inline _boundary_value(state, dof, ::Nothing, n_free, T) = zero(T)
+@inline function _boundary_value(state, dof, boundary_modes::SparseMatrixCSC, n_free, T)
+    value = zero(T)
+    for j in nzrange(boundary_modes, dof)
+        value += boundary_modes.nzval[j] * state[n_free + boundary_modes.rowval[j]]
+    end
+    return value
+end
+
+_boundary_modes(fom) = hasproperty(fom, :far_field) && fom.far_field !== nothing ?
+                       fom.far_field.boundary_modes : nothing
 
 function _accumulate_fluid_convection_pair!(accum, u1, u2, fom,
         adjugate_at, factor, layout1::Val = Val(:free), layout2::Val = Val(:free),
@@ -52,6 +69,8 @@ function _accumulate_fluid_convection_pair!(accum, u1, u2, fom,
         fom.velocity_cell_values : fom.cv_vel
     dof_to_free = hasproperty(fom, :dof_to_free_dpim) ?
         fom.dof_to_free_dpim : fom.free_to_local_dpim
+    boundary_modes = _boundary_modes(fom)
+    n_free = boundary_modes === nothing ? 0 : fom.n_free_dpim
     ue1 = zeros(T, fom.n_vel_dofs_per_cell)
     ue2 = SAME ? ue1 : similar(ue1)
     Fe = zeros(T, ndofs_per_cell(dh))
@@ -60,8 +79,10 @@ function _accumulate_fluid_convection_pair!(accum, u1, u2, fom,
         dofs = celldofs(cell)
         for (local_index, dof) in enumerate(dofs[fom.dof_range_u])
             free = get(dof_to_free, dof, 0)
-            ue1[local_index] = _fluid_state_value(u1, dof, free, layout1, T)
-            SAME || (ue2[local_index] = _fluid_state_value(u2, dof, free, layout2, T))
+            ue1[local_index] = _fluid_state_value(u1, dof, free, layout1, T,
+                boundary_modes, n_free)
+            SAME || (ue2[local_index] = _fluid_state_value(u2, dof, free, layout2, T,
+                boundary_modes, n_free))
         end
         fill!(Fe, zero(T))
         for q in 1:getnquadpoints(cell_values)
@@ -145,7 +166,7 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-	FluidConvection{DH, CV} <: MORFE.FEMMultilinearMap{1}
+	FluidConvection{DH, CV, BM} <: MORFE.FEMMultilinearMap{1}
 
 FEM-backed quadratic convective term for 2D incompressible flow.
 
@@ -155,16 +176,20 @@ Assembles the half-symmetrised bilinear form (so that f₂(s, s) = −∫ φ·(u
 
 where ∇u[i,j] = ∂_j u_i so that (∇u · v)[i] = Σ_j ∂_j u_i · v_j = (v·∇u)_i.
 
-The state `s` holds velocity and pressure DOFs; only the velocity enters the form, and only
-the velocity rows of the element vector are written. `DH` and `CV` are the concrete types
-of the DOF handler and the velocity cell values.
+The state `s` holds velocity and pressure DOFs, followed by any far-field strengths; only
+the velocity enters the form, and only the velocity rows of the element vector are
+written. `DH`, `CV` and `BM` are the concrete types of the DOF handler, the velocity cell
+values and the boundary modes.
 
 # Fields
 - `dof_handler`: the Ferrite `DofHandler` with velocity `:u` and pressure `:p`.
 - `velocity_cell_values`: the Ferrite `CellValues` of the velocity field.
 - `dof_to_free`: global DOF number → index in the free (perturbation) state vector, `0` at
   a constrained DOF; a dense vector, read on every gather and assembly.
-- `n_free`: the number of free DOFs, the length of the state vector.
+- `n_free`: the number of free DOFs; the far-field strengths follow them in the state.
+- `boundary_modes`: `nothing`, or with an [`AsymptoticFreestreamBC`](@ref) the far-field
+  boundary modes, whose sum weighted by the strengths gives the state at the prescribed
+  DOFs of the freestream arc.
 - `dof_range_u`: the local positions of the velocity DOFs within a cell's DOF vector.
 - `multiindex`, `multiplicity_external`, `deg`, `fully_asymmetric`: MORFE's term metadata,
   `(2,)`, `0`, `2`, `false`.
@@ -172,11 +197,12 @@ of the DOF handler and the velocity cell values.
   MORFE's single-pass assembly keeps its own.
 - `element_velocity`: one coefficient's velocity DOF values on the current cell.
 """
-struct FluidConvection{DH, CV} <: MORFE.FEMMultilinearMap{1}
+struct FluidConvection{DH, CV, BM} <: MORFE.FEMMultilinearMap{1}
     dof_handler::DH
     velocity_cell_values::CV
     dof_to_free::Vector{Int}
     n_free::Int
+    boundary_modes::BM
     dof_range_u::UnitRange{Int}
     multiindex::NTuple{1, Int}
     multiplicity_external::Int
@@ -203,16 +229,16 @@ function FluidConvection(fom)
     end
     return FluidConvection(
         fom.dof_handler, fom.velocity_cell_values, dof_to_free, fom.n_free_dpim,
-        fom.dof_range_u, (2,), 0, 2, false,
+        _boundary_modes(fom), fom.dof_range_u, (2,), 0, 2, false,
         fill(zero_qp, 2, n_qp), zeros(ComplexF64, fom.n_vel_dofs_per_cell))
 end
 
 # ── FEMMultilinearMap interface ────────────────────────────────────────────
 
 # The element loop, for MORFE's single-pass assembly: DOF handler and velocity cell values by
-# identity, the free-DOF map by content.
+# identity, the free-DOF map and the boundary modes by content.
 function MORFE.fem_element_loop(term::FluidConvection)
-    (term.dof_handler, term.velocity_cell_values, term.dof_to_free)
+    (term.dof_handler, term.velocity_cell_values, term.dof_to_free, term.boundary_modes)
 end
 MORFE.fem_elements(term::FluidConvection) = CellIterator(term.dof_handler)
 MORFE.fem_n_qp(term::FluidConvection) = getnquadpoints(term.velocity_cell_values)
@@ -228,17 +254,18 @@ end
 """
 	MORFE.scatter_qp!(qp_values, coefficient, element, term::FluidConvection)
 
-Gather the velocity DOFs of `coefficient`, a vector over the free DOFs, on `element`
-(zero at constrained DOFs), then store the velocity value and gradient at each quadrature
-point as a `FluidVelQP` in `qp_values[q]`. Pressure DOFs do not enter the convective
-nonlinearity and are not read.
+Gather the velocity DOFs of `coefficient`, a vector over the state, on `element` (zero at
+constrained DOFs, or their far-field boundary values), then store the velocity value and
+gradient at each quadrature point as a `FluidVelQP` in `qp_values[q]`. Pressure DOFs do
+not enter the convective nonlinearity and are not read.
 """
 function MORFE.scatter_qp!(qp_values, coefficient, element, term::FluidConvection)
     dofs = celldofs(element)
     u_e = term.element_velocity
     for (i, local_dof) in enumerate(term.dof_range_u)
         free = term.dof_to_free[dofs[local_dof]]
-        u_e[i] = free == 0 ? zero(ComplexF64) : coefficient[free]
+        u_e[i] = _fluid_state_value(coefficient, dofs[local_dof], free, Val(:free),
+            ComplexF64, term.boundary_modes, term.n_free)
     end
     for q in eachindex(qp_values)
         qp_values[q] = FluidVelQP(
@@ -385,6 +412,9 @@ Pressure DOF rows and columns are zero.  Two restrictions are returned:
 				the perturbation (which vanishes on prescribed DOFs);
   K_visc_rect — rectangular free×ALL block, for the base-flow forcing h₀ = K·u₀,
 				where u₀ is nonzero on the prescribed inlet DOFs (Poiseuille).
+
+With an [`AsymptoticFreestreamBC`](@ref) both act from and onto the state of size
+`fom.n_state`: `K[free, :] P` and `K[free, :]`, with zero far-field rows appended.
 """
 function assemble_K_visc(fom)
     K_full = allocate_matrix(fom.dof_handler)
@@ -415,8 +445,8 @@ function assemble_K_visc(fom)
         assemble!(asm, celldofs(element), Ke)
     end
 
-    K_visc_free = K_full[fom.free_dpim, fom.free_dpim]
-    K_visc_rect = K_full[fom.free_dpim, :]
+    K_visc_free = _pad_rows(_state_columns(K_full, fom), fom)
+    K_visc_rect = _pad_rows(K_full[fom.free_dpim, :], fom)
     @info "K_visc assembled: $(nnz(K_visc_free)) nonzeros in free subspace"
     return K_visc_free, K_visc_rect
 end

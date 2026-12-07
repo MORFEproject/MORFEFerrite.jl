@@ -182,8 +182,12 @@ The returned NamedTuple, called `fom` across this module, holds:
   the `Dict{Int, Int}` from a global DOF number to its index among them (constrained DOFs
   absent), and their number.
 - `free_dpim`, `dof_to_free_dpim`, `n_free_dpim`: the same for
-  `perturbation_constraints`, which defines the state vector of the reduction. Both
-  constraint sets prescribe the same DOFs, so the two index sets coincide.
+  `perturbation_constraints`. Both constraint sets prescribe the same DOFs, so the two
+  index sets coincide.
+- `far_field`, `n_state`: the [`FarField`](@ref) data of an
+  [`AsymptoticFreestreamBC`](@ref), else `nothing`, and the length of the state vector of
+  the reduction: the free DOFs followed by the far-field strengths (see
+  [`state_embedding`](@ref)).
 - `obstacle_tag`, `reference_length`, `quadrature_order`, `channel_height`,
   `boundary_conditions`, `domain_bounds`, `model_fingerprint`: the case parameters.
 """
@@ -271,6 +275,12 @@ function setup_fem(grid::Ferrite.Grid{2};
     @info "  Free DOFs (steady state) : $n_free"
     @info "  Free DOFs (DPIM)         : $n_free_dpim  (inlet frozen)"
 
+    velocity_facet_values = FacetValues(FacetQuadratureRule{RefTriangle}(Int(quadrature_order)),
+        velocity_interpolation, geometry_interpolation)
+    far_field = _far_field(bc, grid, dof_handler, velocity_cell_values, velocity_facet_values,
+        free_dpim)
+    n_state = far_field === nothing ? n_free_dpim : size(far_field.embedding, 2)
+
     bounds = _domain_bounds(grid)
     model_fingerprint = _model_fingerprint(grid, bc, obstacle,
         reference_length, quadrature_order)
@@ -279,7 +289,7 @@ function setup_fem(grid::Ferrite.Grid{2};
         velocity_cell_values, pressure_cell_values,
         velocity_interpolation, pressure_interpolation, quadrature_rule,
         free, dof_to_free, n_free,
-        free_dpim, dof_to_free_dpim, n_free_dpim,
+        free_dpim, dof_to_free_dpim, n_free_dpim, far_field, n_state,
         dof_range_u, dof_range_p, n_vel_dofs_per_cell,
         obstacle_tag = obstacle, reference_length = Float64(reference_length),
         quadrature_order = Int(quadrature_order),
