@@ -73,7 +73,7 @@ function build_model(m::AssembledMechanicalModel;
 
     ROM = 2 * length(master)
     N_EXT = 2 * length(forcings)
-    terms = Tuple(m.term_factory(d) for d in m.nonlinear_degrees)
+    terms = _nonlinear_terms(m)
 
     # ── Spectrum of the autonomous operator (the forcing does not enter) ────
     eig_model = NthOrderModel(m.B, terms)

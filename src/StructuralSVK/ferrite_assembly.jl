@@ -165,7 +165,7 @@ function FerriteGeometricNonlinearity{DEG}(
     qp_buffer = Matrix{Tensor{2, 3, ComplexF64, 9}}(undef, DEG, n_qp)
     nodal_displacements = Vector{Vec{3, ComplexF64}}(undef, n_dofs ÷ 3)
     shape_gradients = Matrix{Vec{3, Float64}}(undef, n_dofs ÷ 3, n_qp)
-    dense_dof_to_free = zeros(Int, ndofs(dof_handler))
+    dense_dof_to_free = zeros(Int, ndofs(_global_handler(dof_handler)))
     for (dof, free) in dof_to_free
         dense_dof_to_free[dof] = free
     end
@@ -175,6 +175,11 @@ function FerriteGeometricNonlinearity{DEG}(
         (DEG, 0), 0, DEG, fully_asymmetric, qp_buffer, nodal_displacements,
         shape_gradients, SymmetricTensor{2, 3, ComplexF64, 6}[], cell_cache)
 end
+
+_global_handler(dh::DofHandler) = dh
+_global_handler(sdh::SubDofHandler) = sdh.dh
+_element_ids(dh::DofHandler) = 1:getncells(dh.grid)
+_element_ids(sdh::SubDofHandler) = sdh.cellset
 
 # The scatter forms ∇u = Σⱼ uⱼ ⊗ ∇Nⱼ from the scalar shape gradients, which holds for a vector
 # Lagrange interpolation `ip^3`: the cell dof 3(j-1)+c has gradient e_c ⊗ ∇Nⱼ. Checked on the
@@ -216,7 +221,7 @@ end
 
 # Reuses the term's cell cache, so a traversal allocates nothing.
 function MORFE.fem_elements(term::FerriteGeometricNonlinearity)
-    CellIterator(term.cell_cache, 1:getncells(term.dof_handler.grid))
+    CellIterator(term.cell_cache, _element_ids(term.dof_handler))
 end
 
 MORFE.fem_n_qp(term::FerriteGeometricNonlinearity) = getnquadpoints(term.cell_values)
@@ -489,17 +494,19 @@ same order. Integrating both triangles would leave them differing by rounding (r
 factorisation only for exactly symmetric operators. A stress law without major symmetry
 integrates the full element stiffness.
 """
-function assemble_KM!(K, M, dof_handler, cell_values, λ::Real, μ::Real, ρ::Real)
+function assemble_KM!(K, M, dof_handler, cell_values, λ::Real, μ::Real, ρ::Real;
+        fillzero = true)
     assemble_KM!(K, M, dof_handler, cell_values, IsotropicStress(Float64(λ), Float64(μ)),
-        Float64(ρ))
+        Float64(ρ); fillzero)
 end
 
-function assemble_KM!(K, M, dof_handler, cell_values, stress::AbstractStress, ρ::Float64)
+function assemble_KM!(K, M, dof_handler, cell_values, stress::AbstractStress, ρ::Float64;
+        fillzero = true)
     n_dofs = ndofs_per_cell(dof_handler)
     Ke = zeros(n_dofs, n_dofs)
     Me = zeros(n_dofs, n_dofs)
-    asm_K = start_assemble(K)
-    asm_M = start_assemble(M)
+    asm_K = start_assemble(K; fillzero)
+    asm_M = start_assemble(M; fillzero)
     symmetric_stiffness = _has_major_symmetry(stress)
 
     for element in CellIterator(dof_handler)

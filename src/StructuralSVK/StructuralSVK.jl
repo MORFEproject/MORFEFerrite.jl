@@ -53,7 +53,9 @@ Construct a Ferrite-backed St. Venant-Kirchhoff geometric nonlinearity term as a
 
 # Arguments
 - `degree`: `2` for the quadratic form, `3` for the cubic form.
-- `dof_handler::Ferrite.DofHandler`: a closed handler with one displacement field.
+- `dof_handler`: a closed `Ferrite.DofHandler` for a single-cell-type mesh, or
+  one of its `Ferrite.SubDofHandler`s covering a single cell type (homogeneous cell
+  group) in a mixed mesh. In either case, the handler must have exactly one displacement field.
 - `cell_values::Ferrite.CellValues`: built from that field's vector Lagrange interpolation,
   `ip^3` (checked), and the quadrature rule to integrate with.
 - `dof_to_free::Dict{Int, Int}`: global DOF number → index in the free state vector;
@@ -88,23 +90,25 @@ function svk_nonlinearity(degree::Integer, dof_handler, cell_values, dof_to_free
 end
 
 """
-    svk_assemble_KM!(K, M, dof_handler, cell_values, material)
-    svk_assemble_KM!(K, M, dof_handler, cell_values, λ, μ, ρ)
+    svk_assemble_KM!(K, M, dof_handler, cell_values, material; fillzero = true)
+    svk_assemble_KM!(K, M, dof_handler, cell_values, λ, μ, ρ; fillzero = true)
 
 Assemble the three-dimensional linear stiffness `K` and mass `M` matrices in place
 with the Ferrite SVK backend, over all global DOFs of `dof_handler`. `K` and `M` must be
 preallocated with its sparsity pattern, `allocate_matrix(dof_handler)`; `cell_values`
 holds the displacement interpolation and the quadrature rule. Supply either an
-`SVKMaterial`/`AnisotropicMaterial` or Lamé constants and density. Returns `nothing`.
+`SVKMaterial`/`AnisotropicMaterial` or Lamé constants and density. Use `fillzero = false`
+to add a cell group's contributions to existing matrix entries. Returns `nothing`.
 """
 function svk_assemble_KM!(K, M, dof_handler, cell_values,
-        material::Union{SVKMaterial, AnisotropicMaterial})
+        material::Union{SVKMaterial, AnisotropicMaterial}; fillzero = true)
     assemble_KM!(K, M, dof_handler, cell_values, stress_model(material),
-        Float64(material.ρ))
+        Float64(material.ρ); fillzero)
 end
 
-function svk_assemble_KM!(K, M, dof_handler, cell_values, λ::Real, μ::Real, ρ::Real)
-    assemble_KM!(K, M, dof_handler, cell_values, λ, μ, ρ)
+function svk_assemble_KM!(K, M, dof_handler, cell_values, λ::Real, μ::Real, ρ::Real;
+        fillzero = true)
+    assemble_KM!(K, M, dof_handler, cell_values, λ, μ, ρ; fillzero)
 end
 include("mechanical_model.jl")
 include("pressure_load.jl")

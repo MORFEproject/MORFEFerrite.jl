@@ -93,7 +93,8 @@ quadratic and cubic internal forces, so MORFE's model form represents
 `M*ü + C*u̇ + K*u + f_int,nl(u) = f_ext`.
 
 `term_factory(degree)` lazily creates the degree-`2` or degree-`3`
-`MORFE.FEMMultilinearMap{2}`.
+`MORFE.FEMMultilinearMap{2}`, or a tuple of such terms for mixed grids, one per
+cell group.
 `material`, `damping`, and `info` retain backend data used by eigensolvers,
 post-processing, and summaries.
 

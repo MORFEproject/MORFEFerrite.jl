@@ -13,12 +13,12 @@ Ferrite reads `QuadratureRule{RefShape}(n)` as Gauss points per direction on hex
 but as a total polynomial degree on tetrahedra, prisms and pyramids, so the default
 differs by shape:
 
-| Reference shape  | Mass integrand ``N_i N_j``                     | Default  |
-|:---------------- |:---------------------------------------------- |:-------- |
-| `RefHexahedron`  | degree `2p` in each direction                  | `p + 1`  |
-| `RefTetrahedron` | total degree `2p`                              | `2p`     |
+| Reference shape  | Mass integrand ``N_i N_j``                      | Default  |
+|:---------------- |:----------------------------------------------- |:-------- |
+| `RefHexahedron`  | degree `2p` in each direction                   | `p + 1`  |
+| `RefTetrahedron` | total degree `2p`                               | `2p`     |
 | `RefPrism`       | total degree `4p` (triangle ⊗ line, each `2p`) | `4p`     |
-| `RefPyramid`     | rational, never exact                          | `2p + 2` |
+| `RefPyramid`     | rational, never exact                           | `2p + 2` |
 
 Pyramid shape functions are rational, so no rule integrates them exactly; `2p + 2` gives
 a full-rank element mass matrix for `p ≤ 2`, and for `p = 2` it is Ferrite's highest
@@ -77,12 +77,12 @@ end
 """
     mechanical_model(grid::Ferrite.Grid, constrained_nodes::Set{Int};
                      material, damping, fe_order = 2,
-                     quad_order = default_quad_order(RefShape, fe_order))
+                     quad_order = nothing)
     mechanical_model(grid::Ferrite.Grid; material, damping, dirichlet, fe_order = 2,
-                     quad_order = default_quad_order(RefShape, fe_order))
+                     quad_order = nothing)
     mechanical_model(mesh_path::AbstractString; material, damping, dirichlet,
                      scale = 1.0, fe_order = 2,
-                     quad_order = default_quad_order(RefShape, fe_order))
+                     quad_order = nothing)
 
 Assemble a three-dimensional `AssembledMechanicalModel` from a Ferrite grid or
 mesh file. The displacement interpolation is `Lagrange{RefShape,fe_order}()^3`;
@@ -90,10 +90,10 @@ the returned `K`, `M`, and `C = αM + βK` are restricted to free DOFs, while th
 model retains the Ferrite objects needed to construct its quadratic and cubic
 SVK terms lazily.
 
-`quad_order` defaults to [`default_quad_order`](@ref), the lowest order that integrates
-the element mass matrix exactly: `fe_order + 1` Gauss points per direction on hexahedra,
-degree `2fe_order` on tetrahedra and `4fe_order` on prisms. A lower order is accepted, with
-a warning if it leaves the element mass matrix singular or indefinite.
+When `quad_order` is omitted, [`default_quad_order`](@ref) is applied per cell type:
+`fe_order + 1` Gauss points per direction on hexahedra, `2fe_order` on tetrahedra, `4fe_order` on prisms, and
+`2fe_order + 2` on pyramids. An explicit order applies to every cell type; a warning
+is emitted if it leaves the element mass matrix singular or indefinite.
 
 `material` is an [`SVKMaterial`](@ref) or [`AnisotropicMaterial`](@ref), and
 `damping` is a [`RayleighDamping`](@ref). All three displacement components are
@@ -103,14 +103,18 @@ fixed on the selected nodes or facets:
 - For a Ferrite grid or Gmsh `.msh` path, `dirichlet` is the name of a facet set.
 - For a COMSOL `.mphtxt` path, `dirichlet` is a `Set{Int}` of 1-based boundary
   entity IDs (the raw COMSOL IDs plus one). `scale` rescales COMSOL node
-  coordinates before assembly; it is ignored for Gmsh input.
+  coordinates before assembly; it is ignored for Gmsh input. Direct COMSOL import
+  supports 18-node prisms (`prism2`), 10-node tetrahedra (`tet2`), and 14-node
+  pyramids (`pyr2`), and 27-node hexahedra (`hex2`), alone or mixed.
 
 The returned model's `info` carries the discretisation, for post-processing and for
 building terms by hand with [`svk_nonlinearity`](@ref):
 
 - `dof_handler`: the Ferrite `DofHandler` of the displacement field `:u`, over all DOFs.
 - `cell_values`: the Ferrite `CellValues` of the displacement interpolation and the
-  quadrature rule of order `quad_order`.
+  quadrature rule of order `quad_order`. For mixed grids, `cell_values` and
+  `quad_order` are tuples in the order of `cell_groups`, which holds each group's
+  Ferrite `SubDofHandler` and interpolations.
 - `dof_to_free`: `Dict{Int, Int}` from a global DOF number to its index in the free state
   vector, which is the row index of `K`, `M` and of the parametrisation `W`; constrained
   DOFs are absent.
@@ -120,7 +124,7 @@ function mechanical_model(grid::Ferrite.Grid, constrained_nodes::Set{Int};
         material::Union{SVKMaterial, AnisotropicMaterial},
         damping::RayleighDamping,
         fe_order::Int = 2,
-        quad_order::Int = default_quad_order(grid, fe_order))
+        quad_order::Union{Nothing, Int} = nothing)
     _mechanical_model(grid, constrained_nodes,
         "$(length(constrained_nodes)) constrained nodes";
         material, damping, fe_order, quad_order)
@@ -131,7 +135,7 @@ function mechanical_model(grid::Ferrite.Grid;
         damping::RayleighDamping,
         dirichlet::String,
         fe_order::Int = 2,
-        quad_order::Int = default_quad_order(grid, fe_order))
+        quad_order::Union{Nothing, Int} = nothing)
     _mechanical_model(grid, getfacetset(grid, dirichlet), dirichlet;
         material, damping, fe_order, quad_order)
 end
@@ -151,17 +155,26 @@ end
 # accepts alike, and `dirichlet_label` is what `info` records about it.
 function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
         material, damping, fe_order, quad_order)
-    cell1 = Ferrite.getcells(grid, 1)
-    RefShape = _refshape(cell1)
-    displacement_interpolation = Lagrange{RefShape, fe_order}()^3
-    quadrature_rule = QuadratureRule{RefShape}(quad_order)
-    _check_mass_quadrature(RefShape, fe_order, quadrature_rule, quad_order)
-    geometry_interpolation = Ferrite.geometric_interpolation(typeof(cell1))
-    cell_values = CellValues(quadrature_rule, displacement_interpolation,
-        geometry_interpolation)
-
+    cells = Ferrite.getcells(grid)
+    isempty(cells) && throw(ArgumentError("cannot assemble an empty structural grid"))
+    cell_types = unique(typeof, cells)
+    mixed = length(cell_types) > 1
     dof_handler = DofHandler(grid)
-    add!(dof_handler, :u, displacement_interpolation)
+    groups = map(Tuple(cell_types)) do cell
+        refshape = _refshape(cell)
+        displacement_interpolation = Lagrange{refshape, fe_order}()^3
+        order = isnothing(quad_order) ? default_quad_order(refshape, fe_order) : quad_order
+        quadrature_rule = QuadratureRule{refshape}(order)
+        _check_mass_quadrature(refshape, fe_order, quadrature_rule, order)
+        geometry_interpolation = Ferrite.geometric_interpolation(typeof(cell))
+        cell_values = CellValues(quadrature_rule, displacement_interpolation, geometry_interpolation)
+        handler = mixed ?
+                  SubDofHandler(dof_handler, findall(c -> typeof(c) === typeof(cell), cells)) :
+                  dof_handler
+        add!(handler, :u, displacement_interpolation)
+        (; handler, cell_values, displacement_interpolation, geometry_interpolation,
+            refshape, quad_order = order)
+    end
     close!(dof_handler)
 
     constraints = ConstraintHandler(dof_handler)
@@ -171,7 +184,10 @@ function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
 
     K_full = allocate_matrix(dof_handler)
     M_full = allocate_matrix(dof_handler)
-    svk_assemble_KM!(K_full, M_full, dof_handler, cell_values, material)
+    for (i, group) in enumerate(groups)
+        svk_assemble_KM!(K_full, M_full, group.handler, group.cell_values, material;
+            fillzero = i == 1)
+    end
 
     free = sort(setdiff(1:ndofs(dof_handler), constraints.prescribed_dofs))
     dof_to_free = Dict(d => i for (i, d) in enumerate(free))
@@ -182,15 +198,24 @@ function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
     C = damping.α * M + damping.β * K
 
     function factory(deg::Int)
-        svk_nonlinearity(deg, dof_handler, cell_values, dof_to_free, n_free, material)
+        terms = map(groups) do group
+            svk_nonlinearity(deg, group.handler, group.cell_values, dof_to_free, n_free, material)
+        end
+        return mixed ? terms : only(terms)
     end
 
+    group_value(key) = mixed ? map(g -> getproperty(g, key), groups) :
+                       getproperty(only(groups), key)
     # (K, C, M): DERIVATIVE order, not the order they were assembled in.
     return AssembledMechanicalModel((K, C, M), factory, (2, 3), material, damping,
         (n_dofs = n_free, n_dofs_total = ndofs(dof_handler), backend = "Ferrite",
-            fe_order = fe_order, quad_order = quad_order, dirichlet = dirichlet_label,
-            dof_handler = dof_handler, cell_values = cell_values,
-            displacement_interpolation = displacement_interpolation,
-            geometry_interpolation = geometry_interpolation,
+            fe_order = fe_order, quad_order = group_value(:quad_order), dirichlet = dirichlet_label,
+            dof_handler = dof_handler, cell_values = group_value(:cell_values),
+            displacement_interpolation = group_value(:displacement_interpolation),
+            geometry_interpolation = group_value(:geometry_interpolation), cell_groups = groups,
             dof_to_free = dof_to_free))
 end
+
+_term_tuple(term) = (term,)
+_term_tuple(terms::Tuple) = terms
+_nonlinear_terms(m) = Tuple(t for d in m.nonlinear_degrees for t in _term_tuple(m.term_factory(d)))

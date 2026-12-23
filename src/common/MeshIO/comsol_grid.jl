@@ -1,4 +1,5 @@
 # COMSOL .mphtxt → Ferrite grid utilities.
+# Export the mesh with second-order (quadratic) volume and boundary elements.
 # Included by MORFEFerrite.Common.MeshIO, which loads Ferrite.
 
 export load_comsol_grid
@@ -7,24 +8,74 @@ export load_comsol_grid
 # .mphtxt reader
 # -----------------------------------------------------------------------
 
-const _TR6n = 6
-const _QU9n = 9
-const _P18n = 18
+const _TR6n = 6  # Second-order triangle (6 nodes)
+const _QU9n = 9  # Second-order quadrilateral (9 nodes)
+const _P18n = 18  # Second-order prism (18 nodes)
+const _T10n = 10  # Second-order tetrahedron (10 nodes)
+const _PY14n = 14  # Second-order pyramid (14 nodes)
+const _H27n = 27  # Second-order hexahedron (27 nodes)
 
-function _read_mesh(mesh_file::String)
+function _element_data_line(io)
+    while !eof(io)
+        line = strip(readline(io))
+        occursin("# type name", line) && break
+        isempty(line) || startswith(line, '#') || return split(line)
+    end
+    throw(ArgumentError("incomplete COMSOL volume element block"))
+end
+
+function _read_volume_elements!(connectivity, entity_ids, io, kind, expected_width, nn)
+    width = parse(Int, first(_element_data_line(io)))
+    width == expected_width ||
+        throw(ArgumentError("unsupported COMSOL $kind element with $width nodes"))
+    count = parse(Int, first(_element_data_line(io)))
+    for _ in 1:count
+        parts = _element_data_line(io)
+        length(parts) == width ||
+            throw(ArgumentError("expected $width nodes in COMSOL $kind element"))
+        for part in parts
+            node = parse(Int, part) + 1
+            1 <= node <= nn ||
+                throw(ArgumentError("COMSOL $kind element references missing node $(node - 1)"))
+            push!(connectivity, node)
+        end
+    end
+    while !eof(io)
+        offset = position(io)
+        line = readline(io)
+        if contains(line, "# number of geometric entity indices")
+            nids = parse(Int, first(split(line)))
+            nids == 0 && break
+            nids == count ||
+                throw(ArgumentError("expected $count COMSOL $kind entity IDs, found $nids"))
+        elseif contains(line, "# Geometric entity indices")
+            for _ in 1:count
+                push!(entity_ids, parse(Int, strip(readline(io))))
+            end
+            break
+        elseif contains(line, "# type name")
+            seek(io, offset)
+            break
+        end
+    end
+    return nothing
+end
+
+function _read_mesh(mesh_file::AbstractString)
     neT6 = 0
     e2nT6 = Int64[]
     e2gT6 = Int64[]
     neQ9 = 0
     e2nQ9 = Int64[]
     e2gQ9 = Int64[]
-    neP18 = 0
     e2nP18 = Int64[]
     e2gP18 = Int64[]
     e2nT10 = Int64[]
     e2gT10 = Int64[]
     e2nH27 = Int64[]
     e2gH27 = Int64[]
+    e2nPY14 = Int64[]
+    e2gPY14 = Int64[]
     nn = 0
     n2c = Float64[]
     open(mesh_file, "r") do fhand
@@ -89,33 +140,22 @@ function _read_mesh(mesh_file::String)
                     end
                 end
             elseif contains(line, "prism2 # type name")
-                readline(fhand)
-                readline(fhand)
-                readline(fhand)
-                neP18 = Meta.parse(split(readline(fhand))[1])
-                readline(fhand)
-                e2nP18 = Vector{Int64}(undef, neP18 * _P18n)
-                e2gP18 = Vector{Int64}(undef, neP18)
-                for i in 1:neP18
-                    parts = split(readline(fhand))
-                    for j in 1:_P18n
-                        e2nP18[j + (i - 1) * _P18n] = Meta.parse(parts[j]) + 1
-                    end
-                end
-                while true
-                    l = readline(fhand)
-                    if contains(l, "# Geometric entity indices")
-                        for i in 1:neP18
-                            e2gP18[i] = Meta.parse(readline(fhand))
-                        end
-                        break
-                    end
-                end
+                _read_volume_elements!(e2nP18, e2gP18, fhand, "prism2", _P18n, nn)
+            elseif contains(line, "tet2 # type name")
+                _read_volume_elements!(e2nT10, e2gT10, fhand, "tet2", _T10n, nn)
+            elseif contains(line, "pyr2 # type name")
+                _read_volume_elements!(e2nPY14, e2gPY14, fhand, "pyr2", _PY14n, nn)
+            elseif contains(line, "hex2 # type name")
+                _read_volume_elements!(e2nH27, e2gH27, fhand, "hex2", _H27n, nn)
+            elseif contains(line, "# type name")
+                kind = last(split(first(split(line, '#'; limit = 2))))
+                kind in ("vtx", "edg", "edg2") && continue
+                throw(ArgumentError("unsupported COMSOL element type: $kind"))
             end
         end
     end
-    return nn, n2c, e2nT6, e2gT6, e2nQ9, e2gQ9, e2nT10, e2gT10, e2nP18, e2gP18, e2nH27,
-    e2gH27
+    return nn, n2c, e2nT6, e2gT6, e2nQ9, e2gQ9, e2nT10, e2gT10,
+           e2nP18, e2gP18, e2nH27, e2gH27, e2nPY14, e2gPY14
 end
 
 # -----------------------------------------------------------------------
@@ -123,7 +163,7 @@ end
 # -----------------------------------------------------------------------
 
 struct QuadraticWedge <: Ferrite.AbstractCell{Ferrite.RefPrism}
-    nodes::NTuple{18, Int}
+    nodes::NTuple{_P18n, Int}
 end
 function Ferrite.default_interpolation(::Type{QuadraticWedge})
     Ferrite.Lagrange{Ferrite.RefPrism, 2}()
@@ -132,8 +172,27 @@ function Ferrite.geometric_interpolation(::Type{QuadraticWedge})
     Ferrite.Lagrange{Ferrite.RefPrism, 2}()
 end
 
+struct QuadraticPyramid <: Ferrite.AbstractCell{Ferrite.RefPyramid}
+    nodes::NTuple{_PY14n, Int}
+end
+function Ferrite.geometric_interpolation(::Type{QuadraticPyramid})
+    Ferrite.Lagrange{Ferrite.RefPyramid, 2}()
+end
+
 # COMSOL prism2 → Ferrite RefPrism node permutation (matches ComsolToGmsh perm_P18)
 const PERM_P18 = [1, 2, 3, 4, 5, 6, 7, 8, 10, 9, 12, 15, 16, 17, 18, 11, 13, 14]
+const PERM_T10 = [1, 2, 3, 4, 5, 7, 6, 8, 9, 10]
+const PERM_PY14 = [1, 2, 3, 4, 5, 6, 7, 11, 9, 12, 10, 13, 14, 8]
+const PERM_H27 = [1, 2, 4, 3, 5, 6, 8, 7, 9, 10, 13, 12, 22, 25, 16, 27,
+                  21, 11, 23, 14, 26, 15, 20, 24, 17, 18, 19]
+
+function _comsol_cells(::Type{C}, connectivity, permutation, ::Val{N}) where {C, N}
+    length(connectivity) % N == 0 ||
+        throw(ArgumentError("expected connectivity length to be a multiple of $N, got $(length(connectivity))"))
+    n_elements = length(connectivity) ÷ N
+    return [C(ntuple(j -> connectivity[(i - 1) * N + permutation[j]], Val(N)))
+            for i in 1:n_elements]
+end
 
 # -----------------------------------------------------------------------
 # Public API
@@ -142,11 +201,13 @@ const PERM_P18 = [1, 2, 3, 4, 5, 6, 7, 8, 10, 9, 12, 15, 16, 17, 18, 11, 13, 14]
 """
     load_comsol_grid(path, dirichlet_entity_ids; scale = 1.0) -> (grid, constrained_nodes)
 
-Read a COMSOL `.mphtxt` file and return the Ferrite `Grid` (P18 quadratic prism
-cells) together with the `Set{Int}` of node indices lying on the Dirichlet
-boundaries. `dirichlet_entity_ids` is the set of COMSOL geometric entity IDs
-(1-indexed, i.e. raw file ID + 1) whose surface elements define the clamped
-region.
+Read a COMSOL `.mphtxt` file with 18-node prisms (`prism2`), 10-node tetrahedra
+(`tet2`), 14-node pyramids (`pyr2`), or 27-node hexahedra (`hex2`), including mixtures. Return the Ferrite
+`Grid` and the `Set{Int}` of node indices lying on the Dirichlet boundaries.
+Other volume element types are rejected. `dirichlet_entity_ids` is the set of
+COMSOL geometric entity IDs (1-indexed, i.e. raw file ID + 1) whose surface
+elements define the clamped region. Volume entity IDs are read when present but
+are not used to build the grid or choose constraints.
 
 `scale` multiplies every node coordinate on load — use it when the mesh and the
 material constants are in different unit systems (e.g. `scale = 1e-3` for a mesh
@@ -155,19 +216,21 @@ than afterwards keeps the DOF numbering and the entity sets untouched.
 """
 function load_comsol_grid(mphtxt_path::AbstractString, dirichlet_entity_ids::Set{Int};
         scale::Real = 1.0)
-    (nn, n2c,
-        e2nT6, e2gT6, e2nQ9, e2gQ9,
-        _, _, e2nP18, _, _, _) = _read_mesh(mphtxt_path)
+    nn, n2c, e2nT6, e2gT6, e2nQ9, e2gQ9, e2nT10, _, e2nP18, _, e2nH27, _, e2nPY14, _ =
+        _read_mesh(mphtxt_path)
 
     σ = Float64(scale)
     nodes = [Ferrite.Node(Ferrite.Vec{3, Float64}((
                  σ * n2c[3i - 2], σ * n2c[3i - 1], σ * n2c[3i])))
              for i in 1:nn]
 
-    neP18 = length(e2nP18) ÷ 18
-    cells = [QuadraticWedge(ntuple(j -> e2nP18[(i - 1) * 18 + PERM_P18[j]], Val(18)))
-             for i in 1:neP18]
-
+    groups = filter(!isempty, (
+        _comsol_cells(QuadraticWedge, e2nP18, PERM_P18, Val(_P18n)),
+        _comsol_cells(Ferrite.QuadraticTetrahedron, e2nT10, PERM_T10, Val(_T10n)),
+        _comsol_cells(QuadraticPyramid, e2nPY14, PERM_PY14, Val(_PY14n)),
+        _comsol_cells(Ferrite.QuadraticHexahedron, e2nH27, PERM_H27, Val(_H27n))))
+    isempty(groups) && throw(ArgumentError("no supported COMSOL volume elements in $mphtxt_path"))
+    cells = length(groups) == 1 ? only(groups) : vcat(Ferrite.AbstractCell[], groups...)
     grid = Ferrite.Grid(cells, nodes)
 
     constrained = Set{Int}()

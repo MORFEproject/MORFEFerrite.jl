@@ -26,8 +26,7 @@ function spectrum(m::AssembledMechanicalModel; nev::Int = 10, eigensolver = noth
     return solver isa StructureModalDampingEigensolver ?
            spectrum(m.K, m.M, solver; sorter! = (args...) -> nothing) :
            spectrum(
-        NthOrderModel(m.B,
-            Tuple(m.term_factory(d) for d in m.nonlinear_degrees));
+        NthOrderModel(m.B, _nonlinear_terms(m));
         solver = solver, sorter! = (args...) -> nothing)
 end
 
