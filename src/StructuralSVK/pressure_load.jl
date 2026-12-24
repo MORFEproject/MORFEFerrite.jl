@@ -11,11 +11,19 @@ end
 function _surface_pressure_vector(case, facets, pressure)
     info = case.info
     dh = info.dof_handler
-    cell = Ferrite.getcells(dh.grid, 1)
-    RefShape = _refshape(cell)
-    fv = FacetValues(FacetQuadratureRule{RefShape}(info.quad_order),
-        info.displacement_interpolation, info.geometry_interpolation)
     full = zeros(Float64, Ferrite.ndofs(dh))
+    for group in info.cell_groups
+        group_facets = group.handler isa SubDofHandler ?
+                       filter(f -> f[1] in group.handler.cellset, collect(facets)) : facets
+        isempty(group_facets) && continue
+        _assemble_pressure!(full, dh, group_facets, group, pressure)
+    end
+    return _restrict_pressure(case, full)
+end
+
+function _assemble_pressure!(full, dh, facets, group, pressure)
+    fv = FacetValues(FacetQuadratureRule{group.refshape}(group.quad_order),
+        group.displacement_interpolation, group.geometry_interpolation)
     fe = zeros(Float64, getnbasefunctions(fv))
     for facet in FacetIterator(dh, facets)
         reinit!(fv, facet)
@@ -29,7 +37,7 @@ function _surface_pressure_vector(case, facets, pressure)
         end
         assemble!(full, celldofs(facet), fe)
     end
-    return _restrict_pressure(case, full)
+    return nothing
 end
 
 """

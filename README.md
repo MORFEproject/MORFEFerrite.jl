@@ -47,6 +47,15 @@ W, R = parametrise(model, spectral, 7;
     resonance = ResonanceConfig(style = :complex_normal_form, tol = 0.05))
 ```
 
+`StructuralSVK` supports mixed COMSOL quadratic meshes containing tetrahedra,
+prisms, pyramids, and hexahedra. `ParametricGeometry` still requires a single
+cell type.
+
+For different materials in COMSOL domains, pass `material` as a dictionary
+keyed by raw volume IDs, for example `Dict(0 => substrate, 4 => coating)`.
+IDs are not shifted, and every cell must have a volume ID with a matching
+material. Imported domains are also available as `comsol_domain_<id>` cell sets.
+
 ## Examples
 
 Runnable examples live in their own repository,
