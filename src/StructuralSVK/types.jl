@@ -140,6 +140,7 @@ function Base.propertynames(::AssembledMechanicalModel, private::Bool = false)
 end
 
 _material_summary(m) = "SVK  E=$(m.E)  ν=$(m.ν)  ρ=$(m.ρ)"
+_material_summary(m::AbstractDict) = "$(length(m)) COMSOL domain material assignments"
 
 function Base.show(io::IO, ::MIME"text/plain", m::AssembledMechanicalModel)
     println(io, "AssembledMechanicalModel ($(m.info.backend))")

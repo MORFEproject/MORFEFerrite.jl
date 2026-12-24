@@ -34,6 +34,7 @@ using Ferrite, FerriteGmsh, Arpack, LinearMaps
 using LinearAlgebra, SparseArrays, Printf
 using StaticArrays
 using ..Common: load_comsol_grid, AbstractAssembledModel, Common
+using ..Common.MeshIO: _comsol_domain_cellset
 import ..Common: build_model, summary_entries
 
 # Ferrite SVK backend: FerriteGeometricNonlinearity <: MORFE.FEMMultilinearMap{2}

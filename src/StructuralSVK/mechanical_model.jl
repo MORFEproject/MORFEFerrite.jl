@@ -1,6 +1,8 @@
 # Ferrite cells are parametrised by their reference shape: `AbstractCell{refshape}`.
 _refshape(::Ferrite.AbstractCell{RS}) where {RS} = RS
 
+const _StructuralMaterial = Union{SVKMaterial, AnisotropicMaterial}
+
 """
     default_quad_order(RefShape, fe_order) -> Int
     default_quad_order(grid::Ferrite.Grid, fe_order) -> Int
@@ -95,7 +97,11 @@ When `quad_order` is omitted, [`default_quad_order`](@ref) is applied per cell t
 `2fe_order + 2` on pyramids. An explicit order applies to every cell type; a warning
 is emitted if it leaves the element mass matrix singular or indefinite.
 
-`material` is an [`SVKMaterial`](@ref) or [`AnisotropicMaterial`](@ref), and
+`material` is an [`SVKMaterial`](@ref) or [`AnisotropicMaterial`](@ref), or a
+dictionary mapping raw COMSOL volume IDs to those materials. The dictionary
+must cover every cell through the imported `comsol_domain_<id>` cell sets; unknown
+IDs are rejected. These IDs are not shifted, unlike the boundary IDs in `dirichlet`.
+
 `damping` is a [`RayleighDamping`](@ref). All three displacement components are
 fixed on the selected nodes or facets:
 
@@ -112,16 +118,16 @@ building terms by hand with [`svk_nonlinearity`](@ref):
 
 - `dof_handler`: the Ferrite `DofHandler` of the displacement field `:u`, over all DOFs.
 - `cell_values`: the Ferrite `CellValues` of the displacement interpolation and the
-  quadrature rule of order `quad_order`. For mixed grids, `cell_values` and
+  quadrature rule of order `quad_order`. For mixed grids with multiple cell groups, `cell_values` and
   `quad_order` are tuples in the order of `cell_groups`, which holds each group's
-  Ferrite `SubDofHandler` and interpolations.
+  Ferrite `SubDofHandler`, material and interpolations.
 - `dof_to_free`: `Dict{Int, Int}` from a global DOF number to its index in the free state
   vector, which is the row index of `K`, `M` and of the parametrisation `W`; constrained
   DOFs are absent.
 - `n_dofs`, `n_dofs_total`: the number of free DOFs and of all DOFs.
 """
 function mechanical_model(grid::Ferrite.Grid, constrained_nodes::Set{Int};
-        material::Union{SVKMaterial, AnisotropicMaterial},
+        material::Union{_StructuralMaterial, AbstractDict},
         damping::RayleighDamping,
         fe_order::Int = 2,
         quad_order::Union{Nothing, Int} = nothing)
@@ -131,7 +137,7 @@ function mechanical_model(grid::Ferrite.Grid, constrained_nodes::Set{Int};
 end
 
 function mechanical_model(grid::Ferrite.Grid;
-        material::Union{SVKMaterial, AnisotropicMaterial},
+        material::Union{_StructuralMaterial, AbstractDict},
         damping::RayleighDamping,
         dirichlet::String,
         fe_order::Int = 2,
@@ -151,16 +157,51 @@ function mechanical_model(mesh_path::AbstractString; dirichlet, scale::Real = 1.
     end
 end
 
+function _material_groups(grid, cells, material::_StructuralMaterial)
+    return map(Tuple(unique(typeof, cells))) do cell
+        (; ids = findall(c -> typeof(c) === typeof(cell), cells), material)
+    end
+end
+
+function _material_groups(grid, cells, materials::AbstractDict)
+    domains = fill!(Vector{Union{Nothing, Int}}(undef, length(cells)), nothing)
+    cellsets = Ferrite.getcellsets(grid)
+    for (id, material) in materials
+        id isa Integer || throw(ArgumentError("COMSOL volume IDs must be integers; got $id"))
+        material isa _StructuralMaterial || throw(ArgumentError(
+            "material for COMSOL volume $id must be an SVKMaterial or AnisotropicMaterial"))
+        name = _comsol_domain_cellset(id)
+        haskey(cellsets, name) || throw(ArgumentError("unknown COMSOL volume ID $id (no '$name' cell set)"))
+        for cell in cellsets[name]
+            domains[cell] === nothing || throw(ArgumentError("cell $cell belongs to multiple material domains"))
+            domains[cell] = id
+        end
+    end
+    unassigned = findfirst(isnothing, domains)
+    unassigned === nothing || throw(ArgumentError(
+        "no material assigned to cell $unassigned; export volume entity IDs and supply a material for every COMSOL domain"))
+
+    partitions = Dict{Tuple{DataType, Int}, Vector{Int}}()
+    for (cell, id) in enumerate(domains)
+        push!(get!(Vector{Int}, partitions, (typeof(cells[cell]), id::Int)), cell)
+    end
+    return Tuple((; ids, material = materials[id])
+                 for ((_, id), ids) in sort!(collect(partitions); by = p -> first(last(p))))
+end
+
 # The common body: `clamped` is a node set or a facet set, which Ferrite's `Dirichlet`
 # accepts alike, and `dirichlet_label` is what `info` records about it.
 function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
         material, damping, fe_order, quad_order)
     cells = Ferrite.getcells(grid)
     isempty(cells) && throw(ArgumentError("cannot assemble an empty structural grid"))
-    cell_types = unique(typeof, cells)
-    mixed = length(cell_types) > 1
+    material = material isa AbstractDict ? copy(material) : material
+    partitions = _material_groups(grid, cells, material)
+    mixed = length(partitions) > 1
     dof_handler = DofHandler(grid)
-    groups = map(Tuple(cell_types)) do cell
+    groups = map(partitions) do partition
+        ids = partition.ids
+        cell = cells[first(ids)]
         refshape = _refshape(cell)
         displacement_interpolation = Lagrange{refshape, fe_order}()^3
         order = isnothing(quad_order) ? default_quad_order(refshape, fe_order) : quad_order
@@ -168,12 +209,10 @@ function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
         _check_mass_quadrature(refshape, fe_order, quadrature_rule, order)
         geometry_interpolation = Ferrite.geometric_interpolation(typeof(cell))
         cell_values = CellValues(quadrature_rule, displacement_interpolation, geometry_interpolation)
-        handler = mixed ?
-                  SubDofHandler(dof_handler, findall(c -> typeof(c) === typeof(cell), cells)) :
-                  dof_handler
+        handler = mixed ? SubDofHandler(dof_handler, ids) : dof_handler
         add!(handler, :u, displacement_interpolation)
         (; handler, cell_values, displacement_interpolation, geometry_interpolation,
-            refshape, quad_order = order)
+            refshape, quad_order = order, material = partition.material)
     end
     close!(dof_handler)
 
@@ -185,7 +224,7 @@ function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
     K_full = allocate_matrix(dof_handler)
     M_full = allocate_matrix(dof_handler)
     for (i, group) in enumerate(groups)
-        svk_assemble_KM!(K_full, M_full, group.handler, group.cell_values, material;
+        svk_assemble_KM!(K_full, M_full, group.handler, group.cell_values, group.material;
             fillzero = i == 1)
     end
 
@@ -199,7 +238,7 @@ function _mechanical_model(grid::Ferrite.Grid, clamped, dirichlet_label;
 
     function factory(deg::Int)
         terms = map(groups) do group
-            svk_nonlinearity(deg, group.handler, group.cell_values, dof_to_free, n_free, material)
+            svk_nonlinearity(deg, group.handler, group.cell_values, dof_to_free, n_free, group.material)
         end
         return mixed ? terms : only(terms)
     end

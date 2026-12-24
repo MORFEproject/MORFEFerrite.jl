@@ -52,12 +52,13 @@ function _read_volume_elements!(connectivity, entity_ids, io, kind, expected_wid
             for _ in 1:count
                 push!(entity_ids, parse(Int, strip(readline(io))))
             end
-            break
+            return nothing
         elseif contains(line, "# type name")
             seek(io, offset)
             break
         end
     end
+    append!(entity_ids, (nothing for _ in 1:count))
     return nothing
 end
 
@@ -69,13 +70,13 @@ function _read_mesh(mesh_file::AbstractString)
     e2nQ9 = Int64[]
     e2gQ9 = Int64[]
     e2nP18 = Int64[]
-    e2gP18 = Int64[]
+    e2gP18 = Union{Nothing, Int}[]
     e2nT10 = Int64[]
-    e2gT10 = Int64[]
+    e2gT10 = Union{Nothing, Int}[]
     e2nH27 = Int64[]
-    e2gH27 = Int64[]
+    e2gH27 = Union{Nothing, Int}[]
     e2nPY14 = Int64[]
-    e2gPY14 = Int64[]
+    e2gPY14 = Union{Nothing, Int}[]
     nn = 0
     n2c = Float64[]
     open(mesh_file, "r") do fhand
@@ -194,6 +195,8 @@ function _comsol_cells(::Type{C}, connectivity, permutation, ::Val{N}) where {C,
             for i in 1:n_elements]
 end
 
+_comsol_domain_cellset(id::Integer) = "comsol_domain_$id"
+
 # -----------------------------------------------------------------------
 # Public API
 # -----------------------------------------------------------------------
@@ -206,8 +209,8 @@ Read a COMSOL `.mphtxt` file with 18-node prisms (`prism2`), 10-node tetrahedra
 `Grid` and the `Set{Int}` of node indices lying on the Dirichlet boundaries.
 Other volume element types are rejected. `dirichlet_entity_ids` is the set of
 COMSOL geometric entity IDs (1-indexed, i.e. raw file ID + 1) whose surface
-elements define the clamped region. Volume entity IDs are read when present but
-are not used to build the grid or choose constraints.
+elements define the clamped region. Cells with a volume entity ID are added to
+`comsol_domain_<id>` cell sets, using the raw file IDs (no `+1`).
 
 `scale` multiplies every node coordinate on load — use it when the mesh and the
 material constants are in different unit systems (e.g. `scale = 1e-3` for a mesh
@@ -216,7 +219,8 @@ than afterwards keeps the DOF numbering and the entity sets untouched.
 """
 function load_comsol_grid(mphtxt_path::AbstractString, dirichlet_entity_ids::Set{Int};
         scale::Real = 1.0)
-    nn, n2c, e2nT6, e2gT6, e2nQ9, e2gQ9, e2nT10, _, e2nP18, _, e2nH27, _, e2nPY14, _ =
+    nn, n2c, e2nT6, e2gT6, e2nQ9, e2gQ9, e2nT10, e2gT10,
+        e2nP18, e2gP18, e2nH27, e2gH27, e2nPY14, e2gPY14 =
         _read_mesh(mphtxt_path)
 
     σ = Float64(scale)
@@ -232,6 +236,15 @@ function load_comsol_grid(mphtxt_path::AbstractString, dirichlet_entity_ids::Set
     isempty(groups) && throw(ArgumentError("no supported COMSOL volume elements in $mphtxt_path"))
     cells = length(groups) == 1 ? only(groups) : vcat(Ferrite.AbstractCell[], groups...)
     grid = Ferrite.Grid(cells, nodes)
+
+    domains = Dict{Int, Vector{Int}}()
+    for (cell, id) in enumerate(Iterators.flatten((e2gP18, e2gT10, e2gPY14, e2gH27)))
+        id === nothing && continue
+        push!(get!(Vector{Int}, domains, id), cell)
+    end
+    for (id, domain_cells) in domains
+        Ferrite.addcellset!(grid, _comsol_domain_cellset(id), domain_cells)
+    end
 
     constrained = Set{Int}()
     for i in 1:(length(e2nT6) ÷ 6)
